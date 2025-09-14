@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>BloodMatch AI — Clinic Dashboard</title>
+
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+  <style>
+    :root{ --accent:#ff2d55; --accent2:#ff5a7a; --bg1:#141019; --bg2:#1b0d13; --panel:#1a141d; --muted:#a7a7c7; }
+    body{
+      background: radial-gradient(1100px 600px at 85% -10%, #2a1720 0%, var(--bg1) 45%), linear-gradient(180deg,var(--bg1),var(--bg2));
+      color:#fff;
+    }
+    .hero{ position:relative; border-bottom:1px solid rgba(255,255,255,.08); padding:32px 0 22px; margin-bottom:18px }
+    .hero-title{ font-weight:900; font-size:clamp(28px,5vw,54px); line-height:1.1; margin:0; letter-spacing:.2px }
+    .hero-title .brand{ color:var(--accent); text-shadow:0 0 14px rgba(255,45,85,.85) }
+    .hero-sub{ color:#e9e9ee; margin-top:6px; font-size:1.05rem }
+    .hero-badge{ display:inline-block; padding:.35rem .7rem; border-radius:999px; font-weight:700; color:#fff;
+      background:linear-gradient(180deg,var(--accent),var(--accent2)); box-shadow:0 0 16px rgba(255,45,85,.45) }
+    .bm-card{ background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.02)); border:1px solid rgba(255,255,255,.10);
+      border-radius:16px; box-shadow:0 0 30px rgba(255,45,85,.12) }
+    .bm-section-title{ font-weight:700; margin-bottom:.5rem }
+    .bm-input{ background:#1b1b24; border:1px solid #32323a; color:#fff }
+    .bm-input::placeholder{ color:#8f8fb3 }
+    .bm-input:focus{ border-color:var(--accent); box-shadow:0 0 0 .2rem rgba(255,45,85,.25); outline:none }
+    .btn-red{ background:linear-gradient(180deg,var(--accent),var(--accent2)); color:#fff; border:none; font-weight:700; box-shadow:0 0 16px rgba(255,45,85,.45) }
+    .btn-outline-red{ background:transparent; color:var(--accent); border:1px solid var(--accent); font-weight:700 }
+    .btn-outline-red:hover{ background:var(--accent); color:#fff }
+    .kpi{ background:#1b1220; border:1px solid rgba(255,255,255,.08); border-radius:12px; padding:.85rem 1rem }
+    .kpi .label{ color:#b9b9cc; font-size:.85rem } .kpi .value{ color:var(--accent); font-weight:800; font-size:1.35rem }
+    #map{ width:100%; height:520px; border-radius:12px }
+    .nearbox{ position:absolute; left:12px; right:12px; bottom:12px; background:rgba(13,11,17,.88); border:1px solid rgba(255,255,255,.1);
+      border-radius:12px; padding:10px 12px; backdrop-filter:blur(4px) }
+    .nearbox .title{ font-weight:700; margin-bottom:4px } .nearbox .meta{ color:#aaa; font-size:.9rem }
+    .nearbox .rowitem{ display:flex; align-items:center; justify-content:space-between; padding:8px 0; border-top:1px dashed rgba(255,255,255,.08) }
+    .nearbox .name{ font-weight:600 }
+    .nearbox .bt{ display:inline-block; margin-left:8px; padding:.1rem .45rem; border-radius:6px; background:#29131b; color:#ffd6de; font-weight:700; border:1px solid rgba(255,255,255,.1) }
+    .nearbox .dist{ color:#ffb3c0; font-weight:700 }
+    .bm-tick{ display:flex; gap:10px; padding:8px 0; border-bottom:1px dashed rgba(255,255,255,.08) }
+    .bm-dot{ width:10px; height:10px; border-radius:50%; margin-top:6px } .bm-dot.patient{ background:#ff2d55; box-shadow:0 0 10px #ff2d55 } .bm-dot.donor{ background:#36d399; box-shadow:0 0 10px #36d399 }
+    .bm-meta{ color:#b7b7c9; font-size:.9rem }
+    @media (min-width:992px){ .sticky-col{ position:sticky; top:18px } }
+  </style>
+</head>
+<body>
+
+  <!-- HERO HEADER -->
+  <div class="container-xxl hero">
+    <div class="d-flex flex-wrap align-items-end justify-content-between gap-3">
+      <div>
+        <h1 class="hero-title"><span>Clinic</span> <span class="brand">Dashboard</span></h1>
+        <div class="hero-sub">Monitor requests, map donors, and act fast — all in one place.</div>
+      </div>
+      <div class="text-end d-flex flex-wrap gap-2 align-items-center">
+        <a class="btn btn-outline-red" href="/donor" target="_blank">Open Donor Check-In</a>
+        <button id="btnEnableNotifications" class="btn btn-outline-red" type="button">Enable Notifications</button>
+        <button id="btnTestNotify" class="btn btn-outline-red" type="button">Test Popup</button>
+        <span class="hero-badge">LIVE</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="container-xxl pb-4">
+    <div class="row g-3 mb-3">
+      <div class="col-12 col-md-4"><div class="kpi h-100"><div class="label">Total Donors</div><div id="kpiDonors" class="value">0</div></div></div>
+      <div class="col-12 col-md-4"><div class="kpi h-100"><div class="label">Total Patients</div><div id="kpiPatients" class="value">0</div></div></div>
+      <div class="col-12 col-md-4"><div class="kpi h-100"><div class="label">Recent Alerts</div><div id="kpiAlerts" class="value">0</div></div></div>
+    </div>
+
+    <div class="row g-4">
+      <div class="col-12 col-lg-8">
+        <div class="bm-card p-3 mb-3">
+          <div class="bm-section-title">Live Map</div>
+          <div class="position-relative">
+            <div id="map"></div>
+            <div id="nearbox" class="nearbox d-none">
+              <div class="title">Nearby donors</div>
+              <div class="meta">Add a patient to see compatible donors ranked by distance.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bm-card p-3">
+          <div class="bm-section-title">Live Activity</div>
+          <div id="ticker" class="bm-ticker"><div class="text-muted small">Waiting for activity…</div></div>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-4 sticky-col">
+        <div class="bm-card p-3 mb-3">
+          <div class="bm-section-title">Add Patient Request</div>
+
+          <div class="mb-2">
+            <label class="form-label">Name</label>
+            <input id="pName" class="form-control bm-input" placeholder="e.g., Maya's patient">
+          </div>
+
+          <div class="row g-2 mb-2">
+            <div class="col-6">
+              <label class="form-label">Blood Type</label>
+              <select id="pBT" class="form-select bm-input">
+                <option>O-</option><option>O+</option><option>A-</option><option>A+</option>
+                <option>B-</option><option>B+</option><option>AB-</option><option>AB+</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label class="form-label">City</label>
+              <input id="pCity" class="form-control bm-input" placeholder="e.g., Baltimore">
+            </div>
+          </div>
+
+          <div class="row g-2 mb-2">
+            <div class="col-6"><label class="form-label">Latitude</label><input id="pLat" class="form-control bm-input" placeholder="39.2904"></div>
+            <div class="col-6"><label class="form-label">Longitude</label><input id="pLon" class="form-control bm-input" placeholder="-76.6122"></div>
+          </div>
+
+          <hr class="my-3">
+
+          <div class="row g-2 mb-2">
+            <div class="col-6"><label class="form-label">Phone</label><input id="pPhone" class="form-control bm-input" placeholder="+1 410-555-0199"></div>
+            <div class="col-6"><label class="form-label">Email</label><input id="pEmail" class="form-control bm-input" placeholder="patient@example.com"></div>
+          </div>
+
+          <div class="row g-2 mb-3">
+            <div class="col-6"><label class="form-label">Emergency Contact</label><input id="pEmerName" class="form-control bm-input" placeholder="Name"></div>
+            <div class="col-6"><label class="form-label">Emergency Phone</label><input id="pEmerPhone" class="form-control bm-input" placeholder="+1 410-555-0123"></div>
+          </div>
+
+          <button id="btnAddPatient" class="btn btn-red w-100">Post Patient Request</button>
+          <div id="alertBox" class="alert alert-warning mt-3 d-none"></div>
+        </div>
+
+        <div class="bm-card p-3">
+          <div class="bm-section-title">Recent Alerts</div>
+          <div id="alerts"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- force fresh JS with version query -->
+  <script src="/static/js/dashboard.js?v=reset1"></script>
+</body>
+</html>

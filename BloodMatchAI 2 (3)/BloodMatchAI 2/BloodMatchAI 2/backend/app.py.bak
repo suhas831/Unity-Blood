@@ -1,0 +1,275 @@
+
+import os
+import math
+from datetime import datetime, timedelta
+from dotenv import load_dotenv
+from flask import Flask, render_template, request, jsonify
+from flask_socketio import SocketIO, emit
+from geopy.distance import geodesic
+
+# Optional Mongo
+from pymongo import MongoClient
+
+load_dotenv()
+
+MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
+DB_NAME = os.getenv("DB_NAME", "bloodmatch")
+PORT = int(os.getenv("PORT", "5000"))
+DEBUG = bool(int(os.getenv("DEBUG", "1")))
+
+app = Flask(__name__, template_folder="templates", static_folder="static")
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode="eventlet")
+
+# Storage
+mongo_client = None
+db = None
+use_mongo = False
+
+if MONGODB_URI:
+    try:
+        mongo_client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=4000)
+        mongo_client.server_info()
+        db = mongo_client[DB_NAME]
+        use_mongo = True
+        print("[Mongo] Connected.")
+    except Exception as e:
+        print(f"[Mongo] Failed, falling back to memory: {e}")
+        use_mongo = False
+
+# In-memory fallback
+memory = {
+    "donors": [],  # dicts
+    "patients": [],
+    "alerts": []
+}
+
+def store(coll, doc):
+    if use_mongo:
+        return db[coll].insert_one(doc)
+    else:
+        memory[coll].append(doc)
+        return {"inserted_id": len(memory[coll])}
+
+def fetch_all(coll, query=None):
+    query = query or {}
+    if use_mongo:
+        return list(db[coll].find(query, {"_id": 0}))
+    else:
+        # very naive filter
+        res = []
+        for d in memory[coll]:
+            ok = True
+            for k, v in query.items():
+                if d.get(k) != v:
+                    ok = False
+                    break
+            if ok:
+                res.append(d)
+        return res
+
+def replace_all(coll, docs):
+    if use_mongo:
+        db[coll].delete_many({})
+        if docs:
+            db[coll].insert_many(docs)
+    else:
+        memory[coll] = docs[:] if docs else []
+
+def haversine_km(a, b):
+    # a:(lat,lon) b:(lat,lon)
+    return geodesic(a, b).km
+
+def compatibility(donor_bt, patient_bt):
+    # ABO + Rh compatibility (simplified)
+    # Map donors that can give to patient type
+    rules = {
+        "O-": ["O-"],
+        "O+": ["O+", "O-"],
+        "A-": ["A-", "O-"],
+        "A+": ["A+", "A-", "O+", "O-"],
+        "B-": ["B-", "O-"],
+        "B+": ["B+", "B-", "O+", "O-"],
+        "AB-": ["AB-", "A-", "B-", "O-"],
+        "AB+": ["AB+", "AB-", "A+", "A-", "B+", "B-", "O+", "O-"],
+    }
+    # donor -> patient. Reverse lookup: patient can receive from list; we check donor in that list
+    receivable = {
+        "O-": ["O-"],
+        "O+": ["O-", "O+"],
+        "A-": ["O-", "A-"],
+        "A+": ["O-", "O+", "A-", "A+"],
+        "B-": ["O-", "B-"],
+        "B+": ["O-", "O+", "B-", "B+"],
+        "AB-": ["O-", "A-", "B-", "AB-"],
+        "AB+": ["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"],
+    }
+    patient_can_receive = receivable.get(patient_bt, [])
+    return donor_bt in patient_can_receive
+
+def empathy_story(patient):
+    name = patient.get("name", "a patient")
+    city = patient.get("city", "")
+    bt = patient.get("blood_type", "?")
+    return f"Urgent: {name} needs {bt} blood" + (f" in {city}" if city else "") + ". Nearby donors can save a life today."
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+@app.route("/donor")
+def donor_page():
+    return render_template("donor.html")
+
+@app.route("/api/load_csv", methods=["POST"])
+def load_csv():
+    fname = request.json.get("filename", "data/fake_donor_dataset.csv")
+    path = os.path.join(os.path.dirname(__file__), fname)
+    if not os.path.isfile(path):
+        return jsonify({"ok": False, "error": f"File not found: {path}"}), 404
+    import csv
+    donors = []
+    with open(path, newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            row["age"] = int(row.get("age", 0)) if row.get("age") else None
+            row["latitude"] = float(row.get("latitude", 0.0))
+            row["longitude"] = float(row.get("longitude", 0.0))
+            row["availability_status"] = row.get("availability_status","Available")
+            donors.append(dict(row))
+    replace_all("donors", donors)
+    socketio.emit("bulk_donors_loaded", {"count": len(donors)})
+    return jsonify({"ok": True, "count": len(donors)})
+
+@app.route("/api/donors", methods=["POST"])
+def add_donor():
+    data = request.json or {}
+    donor = {
+        "name": data.get("name", "Anonymous"),
+        "age": int(data.get("age", 0)) if data.get("age") else None,
+        "gender": data.get("gender", "Other"),
+        "blood_type": data.get("blood_type", "O+").upper(),
+        "latitude": float(data.get("latitude")),
+        "longitude": float(data.get("longitude")),
+        "availability_status": data.get("availability_status", "Available"),
+        "last_donation_date": data.get("last_donation_date") or datetime.utcnow().date().isoformat(),
+        "ts": datetime.utcnow().isoformat()
+    }
+    store("donors", donor)
+    socketio.emit("donor_added", donor)
+    return jsonify({"ok": True, "donor": donor})
+
+
+@app.route("/api/patients", methods=["POST"])
+def add_patient():
+    data = request.json or {}
+    # Safe parsers with defaults (Baltimore center)
+    def safe_float(v, default):
+        try:
+            if v is None or (isinstance(v, str) and v.strip() == ""):
+                return float(default)
+            return float(v)
+        except Exception:
+            return float(default)
+
+    def safe_int(v, default=None):
+        try:
+            if v is None or (isinstance(v, str) and v.strip() == ""):
+                return default
+            return int(v)
+        except Exception:
+            return default
+
+    lat = safe_float(data.get("latitude"), 39.2904)
+    lon = safe_float(data.get("longitude"), -76.6122)
+
+    patient = {
+        "name": data.get("name", "Unknown"),
+        "age": safe_int(data.get("age"), None),
+        "blood_type": str(data.get("blood_type", "O+")).upper(),
+        "latitude": lat,
+        "longitude": lon,
+        "city": data.get("city",""),
+        "symptoms": data.get("symptoms",""),
+        "ts": datetime.utcnow().isoformat()
+    }
+    store("patients", patient)
+
+    # Append to CSV log for demo ETL visibility
+    csv_dir = os.path.join(os.path.dirname(__file__), "data")
+    os.makedirs(csv_dir, exist_ok=True)
+    csv_file = os.path.join(csv_dir, "patients_log.csv")
+    file_exists = os.path.isfile(csv_file)
+    with open(csv_file, "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["ts","name","age","blood_type","city","latitude","longitude","symptoms"])
+        if not file_exists:
+            writer.writeheader()
+        writer.writerow({
+            "ts": patient["ts"],
+            "name": patient["name"],
+            "age": patient["age"] if patient["age"] is not None else "",
+            "blood_type": patient["blood_type"],
+            "city": patient["city"],
+            "latitude": patient["latitude"],
+            "longitude": patient["longitude"],
+            "symptoms": patient["symptoms"]
+        })
+
+    # Find compatible donors, rank by distance
+    donors = fetch_all("donors")
+    ranked = []
+    for d in donors:
+        try:
+            if d.get("availability_status","Available") != "Available":
+                continue
+            if not compatibility(d.get("blood_type","O+").upper(), patient["blood_type"]):
+                continue
+            dist = haversine_km((patient["latitude"], patient["longitude"]), (float(d["latitude"]), float(d["longitude"])))
+            ranked.append((dist, d))
+        except Exception:
+            continue
+    ranked.sort(key=lambda x: x[0])
+    top5 = [dict(d[1], distance_km=round(d[0],2)) for d in ranked[:5]]
+
+    alert = {
+        "patient": patient,
+        "top_matches": top5,
+        "message": empathy_story(patient),
+        "created_at": datetime.utcnow().isoformat()
+    }
+    store("alerts", alert)
+    socketio.emit("patient_added", {"patient": patient, "alert": alert})
+    return jsonify({"ok": True, "patient": patient, "alert": alert})
+
+@app.route("/api/summary")
+def summary():
+    donors = fetch_all("donors")
+    patients = fetch_all("patients")
+    # KPIs
+    total_donors = len(donors)
+    total_patients = len(patients)
+    bt_counts = {}
+    for d in donors:
+        bt = d.get("blood_type","?").upper()
+        bt_counts[bt] = bt_counts.get(bt,0)+1
+    # recent shortages (naive): count patients per blood type minus donors
+    shortages = {}
+    for p in patients:
+        bt = p.get("blood_type","?").upper()
+        shortages[bt] = shortages.get(bt,0)+1
+    for bt, cnt in bt_counts.items():
+        shortages[bt] = shortages.get(bt,0) - cnt
+    return jsonify({
+        "donors": donors,
+        "patients": patients,
+        "kpis": {
+            "total_donors": total_donors,
+            "total_patients": total_patients,
+            "by_blood_type": bt_counts,
+            "shortages": shortages
+        }
+    })
+
+if __name__ == "__main__":
+    print("Starting BloodMatch AI demo on http://localhost:%d" % PORT)
+    # Use eventlet for WebSocket
+    socketio.run(app, host="0.0.0.0", port=PORT, debug=DEBUG)

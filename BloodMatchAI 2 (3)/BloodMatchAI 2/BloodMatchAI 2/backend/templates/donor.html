@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BloodMatch AI — Donor Check-In</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+
+  <style>
+    :root {
+      --accent:#ff2d55; --accent2:#ff5a7a; --dark1:#141019; --dark2:#1b0d13; --muted:#a7a7c7;
+    }
+    body {
+      background:linear-gradient(180deg,var(--dark1),var(--dark2)); color:#fff;
+      font-family:'Poppins',system-ui,sans-serif; min-height:100vh;
+      display:flex; align-items:flex-start; justify-content:center; padding:2rem;
+    }
+    .merged-card {
+      background:linear-gradient(180deg,var(--dark2),var(--dark1));
+      border:1px solid rgba(255,255,255,.1); border-radius:1rem; padding:2rem;
+      width:100%; max-width:950px; box-shadow:0 0 30px rgba(255,45,85,.15);
+    }
+    .main-title { font-size:2.4rem; font-weight:800; display:flex; align-items:center; gap:1rem; flex-wrap:wrap; }
+    .main-title .donor-text { color:var(--accent); text-shadow:0 0 12px rgba(255,45,85,.8); }
+    .blood-drop { width:50px; height:auto; }
+    .kpi-row { display:flex; flex-wrap:wrap; gap:1rem; margin-bottom:1.5rem; }
+    .kpi-card { flex:1; background:#201820; padding:1rem; border-radius:.5rem; text-align:center; min-width:150px; }
+    .kpi-label { color:#bbb; font-size:.85rem; }
+    .kpi-value { font-size:1.4rem; font-weight:700; color:var(--accent); }
+    .form-title { margin-top:1rem; font-weight:600; }
+    .form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1rem; margin-bottom:1rem; }
+    .input-dark { background:#1b1b24; border:1px solid #333; padding:.6rem; border-radius:.4rem; color:#fff; width:100%; }
+    .input-dark::placeholder {color:#8f8fb3;}
+    .input-dark:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 .2rem rgba(255,45,85,.3); }
+    .btn-available { background:linear-gradient(180deg,var(--accent),var(--accent2)); color:#fff; border:none; border-radius:.5rem; padding:.8rem 1.6rem; width:100%; box-shadow:0 0 16px rgba(255,45,85,.45); font-weight:600; margin-bottom:1rem; }
+    .btn-available:hover {filter:brightness(1.1);}
+    .feature-badges { display:flex; flex-wrap:wrap; gap:.5rem; margin-bottom:1rem; }
+    .badge-feature { background:#311520; padding:.4rem .8rem; border-radius:1rem; color:#ffdde5; font-weight:500; font-size:.95rem; }
+    .btn-alert { background:#1b1b24; color:var(--accent); padding:.5rem 1rem; border:1px solid var(--accent); border-radius:.5rem; margin-bottom:1.5rem; font-weight:600; }
+    .btn-alert:hover {background:var(--accent); color:#fff;}
+    .heartbeat-line { height:3px; background:linear-gradient(90deg,transparent,var(--accent),transparent); mask:linear-gradient(90deg,#000 30%,transparent 30%); animation:heartbeat 2s infinite; }
+    @keyframes heartbeat { 0%,100% {transform:scaleX(1);} 50% {transform:scaleX(1.05);} }
+  </style>
+</head>
+<body>
+  <div class="merged-card">
+
+    <!-- Title -->
+    <h1 class="main-title" style="display:flex; align-items:center; gap:12px;">
+      Become a <span class="donor-text">Donor</span>
+      <img src="{{ url_for('static', filename='img/blood-drop.png') }}" alt="" style="width:80px; height:auto; filter:drop-shadow(0 0 15px rgba(255,45,85,0.6)) drop-shadow(0 0 30px rgba(255,45,85,0.4));">
+    </h1>
+
+    <!-- KPI (static placeholders) -->
+    <div class="kpi-row">
+      <div class="kpi-card"><div class="kpi-label">Donors nearby</div><div class="kpi-value">2,143</div></div>
+      <div class="kpi-card"><div class="kpi-label">Avg. match time</div><div class="kpi-value">42 min</div></div>
+      <div class="kpi-card"><div class="kpi-label">Active alerts</div><div class="kpi-value">4</div></div>
+    </div>
+
+    <!-- Form -->
+    <h4 class="form-title">I’m Available to Donate</h4>
+
+    <!-- Inline alert -->
+    <div id="alert" class="alert d-none" role="alert"></div>
+
+    <form id="donorForm" class="donor-form">
+      <div class="form-grid">
+        <input class="input-dark" id="dName" placeholder="Name e.g., Sam">
+        <input class="input-dark" id="dAge" placeholder="Age 25" type="number">
+        <select class="input-dark" id="dGender">
+          <option>Other</option><option>Female</option><option>Male</option>
+        </select>
+        <select class="input-dark" id="dBT">
+          <option>O-</option><option>O+</option><option>A-</option><option>A+</option>
+          <option>B-</option><option>B+</option><option>AB-</option><option>AB+</option>
+        </select>
+        <input class="input-dark" id="dCity" placeholder="City e.g., Baltimore">
+      </div>
+      <button id="btnAvailable" class="btn-available">I’m Available</button>
+    </form>
+
+    <!-- Feature badges -->
+    <div class="feature-badges">
+      <span class="badge-feature">🔒 Encrypted</span>
+      <span class="badge-feature">🔔 Alerts by type</span>
+      <span class="badge-feature">📍 Geo-targeted</span>
+    </div>
+
+    <!-- Enable notifications / realtime -->
+    <button class="btn-alert">Enable Alerts</button>
+
+    <div class="heartbeat-line"></div>
+  </div>
+
+  <!-- Donor → Supabase + Realtime (no server needed) -->
+  <script>
+    const SUPABASE_URL = "https://bufydbaxmjnzeywusbap.supabase.co";
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ1ZnlkYmF4bWpuemV5d3VzYmFwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTc3NDgwNDAsImV4cCI6MjA3MzMyNDA0MH0.xT3Z4UrpvsQ8zC0fE_oEziAXbq4I7pY4eIYkxE4BwBY";
+    let supabaseClient = null;
+
+    function setAlert(kind, msg) {
+      const box = document.getElementById("alert");
+      box.className = "alert alert-" + kind;
+      box.textContent = msg;
+      box.classList.remove("d-none");
+    }
+
+    async function initSupabase() {
+      if (window.supabase) {
+        supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+        return;
+      }
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2";
+        s.onload = resolve; s.onerror = reject;
+        document.head.appendChild(s);
+      });
+      supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    }
+
+    // Compatibility + notifications
+    function rbcCompatible(donorBT, patientBT) {
+      const clean = (s) => String(s || "").trim().toUpperCase();
+      const d = clean(donorBT), p = clean(patientBT);
+      if (!/^(O|A|B|AB)[+-]$/.test(d) || !/^(O|A|B|AB)[+-]$/.test(p)) return false;
+      const [dABO, dRh] = [d.replace(/[+-]/, ""), d.endsWith("+") ? "+" : "-"];
+      const [pABO, pRh] = [p.replace(/[+-]/, ""), p.endsWith("+") ? "+" : "-"];
+      const aboOK =
+        dABO === "O" ||
+        (dABO === "A"  && (pABO === "A" || pABO === "AB")) ||
+        (dABO === "B"  && (pABO === "B" || pABO === "AB")) ||
+        (dABO === "AB" && pABO === "AB");
+      const rhOK = dRh === "-" || (dRh === "+" && pRh === "+");
+      return aboOK && rhOK;
+    }
+
+    async function ensureNotifyPermission() {
+      if (!("Notification" in window)) return;
+      if (Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch {}
+      }
+    }
+    function showBrowserNotification(title, body) {
+      if (!("Notification" in window)) return;
+      if (Notification.permission === "granted") {
+        new Notification(title, { body, icon: "/static/img/blood-drop.png" });
+      }
+    }
+
+    function subscribeToMatchingPatients() {
+      const donorBT = (document.getElementById("dBT")?.value || "").toUpperCase();
+      supabaseClient
+        .channel("donor-matches")
+        .on("postgres_changes", { event: "INSERT", schema: "public", table: "patients" }, (payload) => {
+          const p = payload.new;
+          if (rbcCompatible(donorBT, p.blood_type)) {
+            const cityTxt = p.city ? ` in ${p.city}` : "";
+            showBrowserNotification(`Match: ${p.blood_type} patient${cityTxt}`, "You’re a compatible donor.");
+            setAlert("info", `Match found: ${p.blood_type} patient${cityTxt}.`);
+          }
+        })
+        .subscribe();
+    }
+
+    async function saveDonor() {
+      const nameEl = document.getElementById("dName");
+      const btEl   = document.getElementById("dBT");
+      const cityEl = document.getElementById("dCity");
+
+      const donor = {
+        name: (nameEl.value || "Anonymous").trim(),
+        blood_type: (btEl.value || "").trim().toUpperCase(),
+        city: (cityEl.value || "").trim()
+        // Add columns in Supabase to store age/gender if desired:
+        // age: Number(document.getElementById("dAge").value)||null,
+        // gender: (document.getElementById("dGender").value||"").trim()
+      };
+
+      if (!donor.blood_type) {
+        setAlert("warning", "Please select your blood type.");
+        btEl.focus();
+        return;
+      }
+
+      try {
+        const { error } = await supabaseClient.from("donors").insert([donor]);
+        if (error) throw error;
+        setAlert("success", "Thank you! You are now listed as an available donor.");
+        nameEl.value = ""; cityEl.value = ""; document.getElementById("dAge").value = "";
+        document.getElementById("dGender").value = "Other"; btEl.value = "O-";
+      } catch (e) {
+        console.error(e);
+        setAlert("danger", "Error saving donor: " + e.message);
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      await initSupabase();
+
+      document.getElementById("btnAvailable").addEventListener("click", (e) => {
+        e.preventDefault();
+        saveDonor();
+      });
+      document.getElementById("donorForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        saveDonor();
+      });
+
+      // Enable alerts button -> ask permission + subscribe
+      const enableBtn = document.querySelector(".btn-alert");
+      enableBtn.addEventListener("click", async () => {
+        await ensureNotifyPermission();
+        subscribeToMatchingPatients();
+        setAlert("success", "Alerts enabled for compatible patients.");
+      });
+    });
+  </script>
+</body>
+</html>
